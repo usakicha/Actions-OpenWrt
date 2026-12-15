@@ -41,7 +41,7 @@ jobs:
     env:
       DEVICE: ${{ inputs.device }}
       TEST_DOCKER: ${{ inputs.test_docker }}
-      IPTABLES_PACKAGES: '(ip6?tables|libip[46]?tc|libxtables|xtables|kmod-ipt|kmod-ip6tables|kmod-nft-compat)(-[^ =]+)?'
+      IPTABLES_PACKAGES: '(ip6?tables|arptables|ebtables|libip[46]?tc[0-9]*|libiptext6?[0-9]*|libxtables[0-9]*|xtables|kmod-ipt|kmod-ip6tables|kmod-arptables|kmod-ebtables|kmod-nft-compat)(-[^ =]+)?'
 
     steps:
       - name: Checkout repository
@@ -156,12 +156,31 @@ jobs:
             bash "$GITHUB_WORKSPACE/diy-part2.sh"
           fi
 
+      - name: Install the AP8220 ARM64 Go bootstrap compiler
+        if: inputs.device == 'ap8220'
+        run: |
+          archive=go1.24.13.linux-arm64.tar.gz
+          bootstrap_root="$RUNNER_TEMP/openwrt-go-bootstrap"
+          curl -fsSL --retry 3 "https://go.dev/dl/$archive" -o "$RUNNER_TEMP/$archive"
+          printf '%s  %s\n' 74d97be1cc3a474129590c67ebf748a96e72d9f3a2b6fef3ed3275de591d49b3 "$RUNNER_TEMP/$archive" | sha256sum -c -
+          mkdir -p "$bootstrap_root"
+          tar -xzf "$RUNNER_TEMP/$archive" -C "$bootstrap_root" --strip-components=1
+          "$bootstrap_root/bin/go" version
+          printf 'OPENWRT_GO_BOOTSTRAP=%s\n' "$bootstrap_root" >> "$GITHUB_ENV"
+
       - name: 5) Normalize and validate the device config
         run: |
           cd openwrt
           printf '\nCONFIG_CCACHE=y\n' >> .config
           if [ "$TEST_DOCKER" = true ]; then
             printf 'CONFIG_PACKAGE_dockerd=y\nCONFIG_PACKAGE_docker-compose=y\n' >> .config
+          fi
+          if [ "$DEVICE" = ap8220 ]; then
+            sed -i -e '/^CONFIG_GOLANG_EXTERNAL_BOOTSTRAP_ROOT=/d' \
+              -e '/^CONFIG_GOLANG_BUILD_BOOTSTRAP=/d' \
+              -e '/^# CONFIG_GOLANG_BUILD_BOOTSTRAP is not set$/d' .config
+            printf '# CONFIG_GOLANG_BUILD_BOOTSTRAP is not set\nCONFIG_GOLANG_EXTERNAL_BOOTSTRAP_ROOT="%s"\n' \
+              "$OPENWRT_GO_BOOTSTRAP" >> .config
           fi
           make defconfig
 
@@ -172,6 +191,11 @@ jobs:
           fi
 
           if [ "$TEST_DOCKER" = true ]; then
+            if ! grep -Fxq '# CONFIG_GOLANG_BUILD_BOOTSTRAP is not set' .config ||
+               ! grep -Fxq "CONFIG_GOLANG_EXTERNAL_BOOTSTRAP_ROOT=\"$OPENWRT_GO_BOOTSTRAP\"" .config; then
+              echo "::error::The Docker test config must use the external Go bootstrap compiler."
+              exit 1
+            fi
             for package in docker dockerd docker-compose nftables-json; do
               if ! grep -Fxq "CONFIG_PACKAGE_${package}=y" .config; then
                 echo "::error::The effective .config must include $package."
