@@ -41,6 +41,7 @@ jobs:
     env:
       DEVICE: ${{ inputs.device }}
       TEST_DOCKER: ${{ inputs.test_docker }}
+      AP8220_WIFI_PACKAGES: ath11k-firmware-ipq8074-ddwrt ipq-wifi-aliyun_ap8220 kmod-ath11k-ahb
       IPTABLES_PACKAGES: '(ip6?tables|arptables|ebtables|libip[46]?tc[0-9]*|libiptext6?[0-9]*|libxtables[0-9]*|xtables|kmod-ipt|kmod-ip6tables|kmod-arptables|kmod-ebtables|kmod-nft-compat)(-[^ =]+)?'
 
     steps:
@@ -111,6 +112,15 @@ jobs:
           git clone --depth 1 --branch "$REPO_TAG" "$REPO_URL" openwrt
           test "$(git -C openwrt rev-parse HEAD)" = "$(git -C openwrt rev-parse "refs/tags/$REPO_TAG^{commit}")"
           git -C openwrt log --oneline -1
+
+      - name: Apply the AP8220 Wi-Fi calibration fix
+        if: inputs.device == 'ap8220'
+        working-directory: openwrt
+        run: |
+          # Apply before feed setup generates the default package metadata.
+          wifi_patch="$GITHUB_WORKSPACE/patches/ap8220-wifi-caldata-startup-fix-immortalwrt-v25.12.0.patch"
+          git apply --check "$wifi_patch"
+          git apply "$wifi_patch"
 
       - name: 3) Get pre-build resources feeds
         run: |
@@ -188,6 +198,15 @@ jobs:
              ! grep -Fxq "CONFIG_TARGET_PROFILE=\"DEVICE_${TARGET_PROFILE}\"" .config; then
             echo "::error::The effective .config must select $TARGET_BOARD/$TARGET_SUBTARGET/$TARGET_PROFILE."
             exit 1
+          fi
+
+          if [ "$DEVICE" = ap8220 ]; then
+            for package in $AP8220_WIFI_PACKAGES; do
+              if ! grep -Fxq "CONFIG_PACKAGE_${package}=y" .config; then
+                echo "::error::The effective AP8220 .config must include $package in the firmware image."
+                exit 1
+              fi
+            done
           fi
 
           if [ "$TEST_DOCKER" = true ]; then
@@ -336,19 +355,26 @@ jobs:
             exit 1
           fi
 
+          required_packages=()
+          if [ "$DEVICE" = ap8220 ]; then
+            read -r -a required_packages <<< "$AP8220_WIFI_PACKAGES"
+          fi
           if [ "$TEST_DOCKER" = true ]; then
+            required_packages+=(docker dockerd docker-compose nftables-json)
+          fi
+          if [ "${#required_packages[@]}" -gt 0 ]; then
             manifest="$(find "$FIRMWARE_DIR" -maxdepth 1 -name "*${TARGET_PROFILE}.manifest" -print -quit)"
             if [ -z "$manifest" ]; then
               echo "::error::The firmware package manifest was not generated."
               exit 1
             fi
-            for package in docker dockerd docker-compose nftables-json; do
+            for package in "${required_packages[@]}"; do
               if ! grep "^${package} - " "$manifest"; then
                 echo "::error::$package is missing from the firmware manifest."
                 exit 1
               fi
             done
-            if grep -E "^${IPTABLES_PACKAGES} - " "$manifest"; then
+            if [ "$TEST_DOCKER" = true ] && grep -E "^${IPTABLES_PACKAGES} - " "$manifest"; then
               echo "::error::The firmware contains iptables packages."
               exit 1
             fi
