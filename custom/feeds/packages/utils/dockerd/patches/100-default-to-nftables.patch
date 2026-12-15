@@ -1,0 +1,7 @@
+Default to the native nftables backend when daemon.json omits the setting.
+
+--- a/daemon/command/config_unix.go
++++ b/daemon/command/config_unix.go
+@@ -55 +55 @@
+-	flags.StringVar(&conf.NetworkConfig.FirewallBackend, "firewall-backend", "", "Firewall backend to use, iptables or nftables")
++	flags.StringVar(&conf.NetworkConfig.FirewallBackend, "firewall-backend", "nftables", "Firewall backend to use, iptables or nftables")

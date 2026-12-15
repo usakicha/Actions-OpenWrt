@@ -12,6 +12,9 @@ on:
       ssh:
         type: boolean
         default: false
+      test_docker:
+        type: boolean
+        default: false
     secrets:
       TELEGRAM_CHAT_ID:
         required: false
@@ -37,6 +40,8 @@ jobs:
 
     env:
       DEVICE: ${{ inputs.device }}
+      TEST_DOCKER: ${{ inputs.test_docker }}
+      IPTABLES_PACKAGES: '(ip6?tables|libip[46]?tc|libxtables|xtables|kmod-ipt|kmod-ip6tables|kmod-nft-compat)(-[^ =]+)?'
 
     steps:
       - name: Checkout repository
@@ -155,12 +160,28 @@ jobs:
         run: |
           cd openwrt
           printf '\nCONFIG_CCACHE=y\n' >> .config
+          if [ "$TEST_DOCKER" = true ]; then
+            printf 'CONFIG_PACKAGE_dockerd=y\nCONFIG_PACKAGE_docker-compose=y\n' >> .config
+          fi
           make defconfig
 
           if ! grep -Fxq "CONFIG_TARGET_${TARGET_BOARD}_${TARGET_SUBTARGET}_DEVICE_${TARGET_PROFILE}=y" .config ||
              ! grep -Fxq "CONFIG_TARGET_PROFILE=\"DEVICE_${TARGET_PROFILE}\"" .config; then
             echo "::error::The effective .config must select $TARGET_BOARD/$TARGET_SUBTARGET/$TARGET_PROFILE."
             exit 1
+          fi
+
+          if [ "$TEST_DOCKER" = true ]; then
+            for package in docker dockerd docker-compose nftables-json; do
+              if ! grep -Fxq "CONFIG_PACKAGE_${package}=y" .config; then
+                echo "::error::The effective .config must include $package."
+                exit 1
+              fi
+            done
+            if grep -E "^CONFIG_PACKAGE_${IPTABLES_PACKAGES}=[ym]$" .config; then
+              echo "::error::The Docker test config selects iptables packages."
+              exit 1
+            fi
           fi
 
           mkdir -p dl .ccache
@@ -289,6 +310,24 @@ jobs:
              [ -z "$(find "$FIRMWARE_DIR" -maxdepth 1 -type f -name "*${TARGET_PROFILE}*-sysupgrade.bin" -size +0c -print -quit)" ]; then
             echo "::error::Sysupgrade image for $TARGET_PROFILE not found."
             exit 1
+          fi
+
+          if [ "$TEST_DOCKER" = true ]; then
+            manifest="$(find "$FIRMWARE_DIR" -maxdepth 1 -name "*${TARGET_PROFILE}.manifest" -print -quit)"
+            if [ -z "$manifest" ]; then
+              echo "::error::The firmware package manifest was not generated."
+              exit 1
+            fi
+            for package in docker dockerd docker-compose nftables-json; do
+              if ! grep "^${package} - " "$manifest"; then
+                echo "::error::$package is missing from the firmware manifest."
+                exit 1
+              fi
+            done
+            if grep -E "^${IPTABLES_PACKAGES} - " "$manifest"; then
+              echo "::error::The firmware contains iptables packages."
+              exit 1
+            fi
           fi
 
           echo "device_name=$DEVICE_NAME" >> "$GITHUB_OUTPUT"
