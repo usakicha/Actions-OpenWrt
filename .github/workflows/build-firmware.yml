@@ -193,7 +193,8 @@ jobs:
       - name: 5) Normalize and validate the device config
         run: |
           cd openwrt
-          printf '\nCONFIG_CCACHE=y\n' >> .config
+          sed -i -E '/^(# )?CONFIG_(DEVEL|CCACHE|CCACHE_DIR)(=| is not set$)/d' .config
+          printf '\nCONFIG_DEVEL=y\nCONFIG_CCACHE=y\nCONFIG_CCACHE_DIR=""\n' >> .config
           if [ "$TEST_DOCKER" = true ]; then
             printf 'CONFIG_PACKAGE_dockerd=y\nCONFIG_PACKAGE_docker-compose=y\n' >> .config
           fi
@@ -209,6 +210,11 @@ jobs:
             v2raya_builtin=true
           fi
           make defconfig
+
+          if ! grep -Fxq 'CONFIG_CCACHE=y' .config || ! grep -Fxq 'CONFIG_CCACHE_DIR=""' .config; then
+            echo "::error::The effective .config must enable ccache in the OpenWrt workspace."
+            exit 1
+          fi
 
           if [ "$v2raya_builtin" = true ] && [ -L package/feeds/v2raya_custom/v2raya ] &&
              ! grep -Fxq 'CONFIG_PACKAGE_v2raya=y' .config; then
@@ -330,7 +336,7 @@ jobs:
           make tools/install -j"$(nproc)" || make tools/install -j1 V=s
           make toolchain/install -j"$(nproc)" || make toolchain/install -j1 V=s
 
-          ccache -s || true
+          staging_dir/host/bin/ccache --show-stats || true
 
       - name: Save tools and toolchain cache
         if: steps.cache_toolchain.outputs.cache-hit != 'true'
@@ -348,12 +354,12 @@ jobs:
           cd openwrt
 
           echo "ccache location: $CCACHE_DIR"
-          ccache -s || true
+          staging_dir/host/bin/ccache --show-stats || true
 
           # Build. If parallel build fails, retry serial with verbose log.
           make -j"$(nproc)" || make -j1 V=s
 
-          ccache -s || true
+          staging_dir/host/bin/ccache --show-stats || true
 
       - name: Save ccache
         if: always() && steps.cache_ccache.outputs.cache-hit != 'true'
