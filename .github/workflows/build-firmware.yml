@@ -136,6 +136,18 @@ jobs:
           ./scripts/feeds update -a
           ./scripts/feeds install -a
 
+          if [ "$DEVICE" = ap8220 ] || [ "$DEVICE" = cm520 ]; then
+            printf '\nsrc-git v2raya_custom https://github.com/usakicha/v2raya-openwrt.git^8a0073a86a47da90d7b31b5aad893cca9d4518b4\n' >> feeds.conf.default
+            ./scripts/feeds update v2raya_custom
+            ./scripts/feeds uninstall v2raya
+            ./scripts/feeds install -p v2raya_custom -f v2raya
+            if [ "$(readlink -f package/feeds/v2raya_custom/v2raya)" != "$PWD/feeds/v2raya_custom/v2raya" ] ||
+               [ -e package/feeds/packages/v2raya ]; then
+              echo "::error::The custom v2rayA feed did not replace the default package."
+              exit 1
+            fi
+          fi
+
       - name: 4) Apply custom source modifications and config
         env:
           CONFIG_URL: ${{ inputs.config_url }}
@@ -192,7 +204,17 @@ jobs:
             printf '# CONFIG_GOLANG_BUILD_BOOTSTRAP is not set\nCONFIG_GOLANG_EXTERNAL_BOOTSTRAP_ROOT="%s"\n' \
               "$OPENWRT_GO_BOOTSTRAP" >> .config
           fi
+          v2raya_builtin=false
+          if grep -Fxq 'CONFIG_PACKAGE_v2raya=y' .config; then
+            v2raya_builtin=true
+          fi
           make defconfig
+
+          if [ "$v2raya_builtin" = true ] && [ -L package/feeds/v2raya_custom/v2raya ] &&
+             ! grep -Fxq 'CONFIG_PACKAGE_v2raya=y' .config; then
+            echo "::error::The effective .config must include v2rayA in the firmware image."
+            exit 1
+          fi
 
           if ! grep -Fxq "CONFIG_TARGET_${TARGET_BOARD}_${TARGET_SUBTARGET}_DEVICE_${TARGET_PROFILE}=y" .config ||
              ! grep -Fxq "CONFIG_TARGET_PROFILE=\"DEVICE_${TARGET_PROFILE}\"" .config; then
@@ -358,6 +380,9 @@ jobs:
           required_packages=()
           if [ "$DEVICE" = ap8220 ]; then
             read -r -a required_packages <<< "$AP8220_WIFI_PACKAGES"
+          fi
+          if grep -Fxq 'CONFIG_PACKAGE_v2raya=y' .config; then
+            required_packages+=(v2raya)
           fi
           if [ "$TEST_DOCKER" = true ]; then
             required_packages+=(docker dockerd docker-compose nftables-json)
